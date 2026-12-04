@@ -30,6 +30,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "C4", "PERF", "PTH", "RUF", "ANN"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-q"
 
 [dependency-groups]
