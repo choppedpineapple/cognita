@@ -1,8 +1,8 @@
 # cognita
 
-`cognita` is a fast, low-memory command-line tool that predicts optimal trimming and expected-error parameters for paired-end 16S rRNA denoising with DADA2 (including QIIME 2's `q2-dada2` plugin).
+`cognita` is a command-line tool that ranks trimming (`truncLen`) and expected-error (`maxEE`) parameters for paired-end 16S rRNA denoising with DADA2 (including QIIME 2's `q2-dada2` plugin).
 
-It is designed as a modern replacement for FIGARO that works both with and without primer information or a known amplicon length.
+It is an alternative to FIGARO that works both with and without primer lengths or a known amplicon length.
 
 ## Where it fits in a 16S pipeline
 
@@ -13,13 +13,13 @@ Paired-end FASTQ(.gz) or QIIME 2 demux .qza
     -> qiime dada2 denoise-paired / DADA2 filterAndTrim
 ```
 
-## Why cognita
+## Features
 
-- Works without primer lengths or amplicon length: estimates the sequenced amplicon length directly from overlapping read pairs when `-a` is omitted.
-- Exact joint retention: computes exact paired-end retention using DADA2's expected-error (`maxEE`), read-length (`truncLen`), and ambiguous-base (`maxN=0`) rules instead of fitting a normal approximation.
-- Streaming and constant memory: reads FASTQ and `.qza` files in small batches with `dnaio` and summarizes quality profiles in compact 2D NumPy histograms, so memory stays low even on large runs.
+- Works without primer lengths or amplicon length: when `-a` is omitted, estimates the sequenced amplicon length directly from overlapping read pairs (requires overlapping R1/R2 reads).
+- Empirical joint retention: computes exact paired-end retention over the input reads for `trimLeft`, `truncLen`, `maxEE`, and `maxN=0` using 2D histograms rather than a normal-distribution approximation. Note that DADA2's `truncQ` truncation and PhiX filtering (`rm.phix`) are not modeled.
+- Streaming with bounded memory: reads FASTQ and `.qza` files in small batches with `dnaio` and stores summary counts in 2D NumPy histograms, so memory stays constant with respect to read count.
 - Direct QIIME 2 support: accepts a directory of paired FASTQ/FASTQ.GZ files, an explicit R1/R2 file pair, or a QIIME 2 demultiplexed `.qza` archive (`SampleData[PairedEndSequencesWithQuality]`) without extracting it to disk.
-- Pipeline-friendly output: prints ranked parameter sets as JSON (best first) or prints ready-to-use `qiime dada2 denoise-paired` flags.
+- Pipeline-friendly output: prints ranked parameter sets as JSON (best first) or prints `qiime dada2 denoise-paired` flags.
 
 ## Installation
 
