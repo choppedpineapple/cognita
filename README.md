@@ -1,0 +1,158 @@
+# cognita
+
+`cognita` is a fast, low-memory command-line tool that predicts optimal trimming and expected-error parameters for paired-end 16S rRNA denoising with DADA2 (including QIIME 2's `q2-dada2` plugin).
+
+It is designed as a modern replacement for FIGARO that works both with and without primer information or a known amplicon length.
+
+## Where it fits in a 16S pipeline
+
+```text
+Paired-end FASTQ(.gz) or QIIME 2 demux .qza
+    -> (optional) cutadapt primer removal
+    -> cognita
+    -> qiime dada2 denoise-paired / DADA2 filterAndTrim
+```
+
+## Why cognita
+
+- Works without primer lengths or amplicon length: estimates the sequenced amplicon length directly from overlapping read pairs when `-a` is omitted.
+- Exact joint retention: computes exact paired-end retention using DADA2's expected-error (`maxEE`), read-length (`truncLen`), and ambiguous-base (`maxN=0`) rules instead of fitting a normal approximation.
+- Streaming and constant memory: reads FASTQ and `.qza` files in small batches with `dnaio` and summarizes quality profiles in compact 2D NumPy histograms, so memory stays low even on large runs.
+- Direct QIIME 2 support: accepts a directory of paired FASTQ/FASTQ.GZ files, an explicit R1/R2 file pair, or a QIIME 2 demultiplexed `.qza` archive (`SampleData[PairedEndSequencesWithQuality]`) without extracting it to disk.
+- Pipeline-friendly output: prints ranked parameter sets as JSON (best first) or prints ready-to-use `qiime dada2 denoise-paired` flags.
+
+## Installation
+
+Requires Python 3.13+ and [uv](https://docs.astral.sh/uv/) on Linux.
+
+```bash
+git clone <repo-url>
+cd cognita
+uv sync
+```
+
+Run directly through `uv`:
+
+```bash
+uv run cognita --help
+```
+
+## Usage
+
+### 1. Fully automatic (no primer lengths, no amplicon length)
+
+Point `cognita` at a directory of paired FASTQ(.gz) files or a QIIME 2 demux `.qza`:
+
+```bash
+uv run cognita -i path/to/fastq_dir
+uv run cognita -i demux-paired-end.qza
+```
+
+### 2. Explicit R1 and R2 files
+
+```bash
+uv run cognita -1 sample_R1.fastq.gz -2 sample_R2.fastq.gz
+```
+
+### 3. With primer lengths and/or known amplicon length
+
+If primers are still in your reads and you want DADA2 to trim them with `trimLeft`, pass `-f` and `-r`. When `-a` is also provided, `-a` is the biological amplicon length excluding primers (same convention as FIGARO).
+
+```bash
+uv run cognita -i path/to/fastq_dir -f 17 -r 21 -a 428
+```
+
+If you know your primer lengths but want `cognita` to infer the amplicon length from the reads, omit `-a`:
+
+```bash
+uv run cognita -i path/to/fastq_dir -f 17 -r 21
+```
+
+### 4. Saving JSON or passing flags straight to QIIME 2
+
+Write ranked JSON results to a file:
+
+```bash
+uv run cognita -i demux-paired-end.qza -o trim_params.json
+```
+
+Print only the top-ranked QIIME 2 `dada2 denoise-paired` flags:
+
+```bash
+uv run cognita -i demux-paired-end.qza --qiime2-flags
+```
+
+Restrict the `maxEE` search space (for example, DADA2's default `maxEE=2`):
+
+```bash
+uv run cognita -i demux-paired-end.qza --max-ee 2
+```
+
+## Output format
+
+By default, `cognita` writes JSON to stdout with the top recommendation in `best` and the full sorted list in `rankings` (best first):
+
+```json
+{
+  "tool": "cognita",
+  "version": "0.1.0",
+  "input": "demux-paired-end.qza",
+  "samples_processed": 61,
+  "total_read_pairs": 42332,
+  "max_read_len_f": 151,
+  "max_read_len_r": 151,
+  "amplicon": {
+    "length": 254,
+    "source": "estimated",
+    "sampled_pairs": 4000,
+    "merged_pairs": 3377,
+    "median": 253,
+    "p95": 254,
+    "p99": 272,
+    "min_length": 245,
+    "max_length": 286
+  },
+  "min_overlap": 20,
+  "trim_left_f": 0,
+  "trim_left_r": 0,
+  "best": {
+    "rank": 1,
+    "trunc_len_f": 150,
+    "trunc_len_r": 124,
+    "trim_left_f": 0,
+    "trim_left_r": 0,
+    "max_ee_f": 2,
+    "max_ee_r": 2,
+    "retained_pairs": 40252,
+    "retention_pct": 95.09,
+    "overlap_bp": 20,
+    "score": 93.09
+  },
+  "qiime2_dada2_flags": "--p-trim-left-f 0 --p-trim-left-r 0 --p-trunc-len-f 150 --p-trunc-len-r 124 --p-max-ee-f 2 --p-max-ee-r 2",
+  "rankings": [ ... ]
+}
+```
+
+### Scoring
+
+Each candidate `(trunc_len_f, trunc_len_r, max_ee_f, max_ee_r)` that satisfies the paired-end overlap requirement is scored as:
+
+```text
+score = retention_pct - ((max_ee_f - 1)^2 + (max_ee_r - 1)^2)
+```
+
+This rewards high read-pair retention while penalizing loose `maxEE` thresholds that admit noisy reads into DADA2's error model.
+
+## Development
+
+```bash
+uv run ruff format src tests
+uv run ruff check src tests
+uv run ty check src tests
+uv run pyrefly check --preset strict src tests
+uv run pytest
+```
+
+## License
+
+MIT License. See [LICENSE](LICENSE).
