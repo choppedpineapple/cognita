@@ -1,12 +1,16 @@
+import math
 from typing import Final
 
 import numpy as np
+from numpy.typing import NDArray
 
 from cognita.discovery import SampleSource
 from cognita.models import AmpliconEstimate
 
 _COMPLEMENT_TABLE: Final[dict[int, int]] = str.maketrans("ACGTNacgtn", "TGCANtgcan")
 _SEED_LENGTH: Final[int] = 12
+_MIN_BIOLOGICAL_16S_LEN: Final[int] = 100
+_OUTLIER_WINDOW_BP: Final[int] = 60
 
 
 def reverse_complement(sequence: str) -> str:
@@ -86,12 +90,23 @@ def find_overlap_amplicon_length(
     return best_length
 
 
+def _filter_length_outliers(lengths: NDArray[np.int64]) -> NDArray[np.int64]:
+    # Drop obvious primer-dimer artifacts when longer amplicons are present,
+    # then trim extreme tails beyond +/- 60 bp of the median so spurious hits
+    # cannot skew the upper percentile.
+    non_dimer: NDArray[np.int64] = lengths[lengths >= _MIN_BIOLOGICAL_16S_LEN]
+    working: NDArray[np.int64] = non_dimer if non_dimer.size >= 10 else lengths
+    center: float = float(np.median(working))
+    inliers: NDArray[np.int64] = working[np.abs(working - center) <= _OUTLIER_WINDOW_BP]
+    return inliers if inliers.size >= 10 else working
+
+
 class AmpliconEstimator:
     def __init__(
         self,
         max_pairs: int = 4000,
         min_detect_overlap: int = 15,
-        max_mismatch_rate: float = 0.10,
+        max_mismatch_rate: float = 0.15,
         target_percentile: float = 95.0,
     ) -> None:
         if max_pairs <= 0:
@@ -107,18 +122,28 @@ class AmpliconEstimator:
         lengths: list[int] = []
         sampled: int = 0
 
-        for batch in source.iter_batches(batch_size=min(self._max_pairs, 2048)):
-            for r1_seq, r2_seq in zip(batch.r1_seqs, batch.r2_seqs, strict=True):
-                sampled += 1
-                merged_len: int | None = find_overlap_amplicon_length(
-                    r1_seq=r1_seq,
-                    r2_seq=r2_seq,
-                    min_overlap=self._min_detect_overlap,
-                    max_mismatch_rate=self._max_mismatch_rate,
-                )
-                if merged_len is not None:
-                    lengths.append(merged_len)
-                if sampled >= self._max_pairs:
+        # Sample evenly across all samples so a blank or negative-control file
+        # sorted first alphabetically cannot dominate the length estimate.
+        per_sample_cap: int = max(1, math.ceil(self._max_pairs / max(1, source.sample_count)))
+        batch_size: int = min(per_sample_cap, 2048)
+
+        for sample_stream in source.iter_sample_streams(batch_size=batch_size):
+            sample_taken: int = 0
+            for batch in sample_stream:
+                for r1_seq, r2_seq in zip(batch.r1_seqs, batch.r2_seqs, strict=True):
+                    sampled += 1
+                    sample_taken += 1
+                    merged_len: int | None = find_overlap_amplicon_length(
+                        r1_seq=r1_seq,
+                        r2_seq=r2_seq,
+                        min_overlap=self._min_detect_overlap,
+                        max_mismatch_rate=self._max_mismatch_rate,
+                    )
+                    if merged_len is not None:
+                        lengths.append(merged_len)
+                    if sample_taken >= per_sample_cap or sampled >= self._max_pairs:
+                        break
+                if sample_taken >= per_sample_cap or sampled >= self._max_pairs:
                     break
             if sampled >= self._max_pairs:
                 break
@@ -133,11 +158,12 @@ class AmpliconEstimator:
                 "sampled read pairs overlapped. Specify --amplicon-length explicitly."
             )
 
-        arr = np.asarray(lengths, dtype=np.int64)
-        chosen: int = round(float(np.percentile(arr, self._target_percentile)))
-        median: int = round(float(np.percentile(arr, 50.0)))
-        p95: int = round(float(np.percentile(arr, 95.0)))
-        p99: int = round(float(np.percentile(arr, 99.0)))
+        raw_arr: NDArray[np.int64] = np.asarray(lengths, dtype=np.int64)
+        filtered: NDArray[np.int64] = _filter_length_outliers(raw_arr)
+        chosen: int = round(float(np.percentile(filtered, self._target_percentile)))
+        median: int = round(float(np.percentile(filtered, 50.0)))
+        p95: int = round(float(np.percentile(filtered, 95.0)))
+        p99: int = round(float(np.percentile(filtered, 99.0)))
 
         return AmpliconEstimate(
             length=chosen,
@@ -147,6 +173,6 @@ class AmpliconEstimator:
             median=median,
             p95=p95,
             p99=p99,
-            min_length=int(arr.min()),
-            max_length=int(arr.max()),
+            min_length=int(filtered.min()),
+            max_length=int(filtered.max()),
         )

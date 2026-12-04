@@ -16,7 +16,7 @@ Paired-end FASTQ(.gz) or QIIME 2 demux .qza
 ## Features
 
 - Works without primer lengths or amplicon length: when `-a` is omitted, estimates the sequenced amplicon length directly from overlapping read pairs (requires overlapping R1/R2 reads).
-- Empirical joint retention: computes exact paired-end retention over the input reads for `trimLeft`, `truncLen`, `maxEE`, and `maxN=0` using 2D histograms rather than a normal-distribution approximation. Note that DADA2's `truncQ` truncation and PhiX filtering (`rm.phix`) are not modeled.
+- Empirical joint retention: computes exact paired-end retention over the input reads for `trimLeft`, `truncLen`, `truncQ` (default 2), `maxEE`, and `maxN=0` using 2D histograms rather than a normal-distribution approximation. Note that PhiX filtering (`rm.phix`) is not modeled.
 - Streaming with bounded memory: reads FASTQ and `.qza` files in small batches with `dnaio` and stores summary counts in 2D NumPy histograms, so memory stays constant with respect to read count.
 - Direct QIIME 2 support: accepts a directory of paired FASTQ/FASTQ.GZ files, an explicit R1/R2 file pair, or a QIIME 2 demultiplexed `.qza` archive (`SampleData[PairedEndSequencesWithQuality]`) without extracting it to disk.
 - Pipeline-friendly output: prints ranked parameter sets as JSON (best first) or prints `qiime dada2 denoise-paired` flags.
@@ -115,6 +115,8 @@ By default, `cognita` writes JSON to stdout with the top recommendation in `best
   "min_overlap": 20,
   "trim_left_f": 0,
   "trim_left_r": 0,
+  "trunc_q": 2,
+  "warnings": [],
   "best": {
     "rank": 1,
     "trunc_len_f": 150,
@@ -128,7 +130,7 @@ By default, `cognita` writes JSON to stdout with the top recommendation in `best
     "overlap_bp": 20,
     "score": 93.09
   },
-  "qiime2_dada2_flags": "--p-trim-left-f 0 --p-trim-left-r 0 --p-trunc-len-f 150 --p-trunc-len-r 124 --p-max-ee-f 2 --p-max-ee-r 2",
+  "qiime2_dada2_flags": "--p-trim-left-f 0 --p-trim-left-r 0 --p-trunc-len-f 150 --p-trunc-len-r 124 --p-trunc-q 2 --p-max-ee-f 2 --p-max-ee-r 2",
   "rankings": [ ... ]
 }
 ```

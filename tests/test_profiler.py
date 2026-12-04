@@ -86,6 +86,29 @@ def test_profiler_handles_variable_read_lengths(tmp_path: Path) -> None:
     assert int(surv[25, 20]) == 1
 
 
+def test_profiler_enforces_trunc_q_after_trim_left(tmp_path: Path) -> None:
+    q2 = chr(33 + 2)  # Phred Q=2 ('#') triggers DADA2 truncQ=2
+    q40 = chr(33 + 40)
+    # Q=2 inside trim_left (index 2) is trimmed away; Q=2 at index 14 caps trunc_len at 14.
+    r1_recs = [("r1", "A" * 20, q40 * 2 + q2 + q40 * 11 + q2 + q40 * 5)]
+    r2_recs = [("r1", "T" * 20, q40 * 20)]
+    r1_path = write_fastq(tmp_path / "tq_R1.fastq.gz", r1_recs)
+    r2_path = write_fastq(tmp_path / "tq_R2.fastq.gz", r2_recs)
+
+    profile_q2 = QualityProfiler(trim_left_f=5, trunc_q=2, max_ee_values=(2,)).profile(
+        FastqPairSource(r1_path, r2_path)
+    )
+    surv_q2 = _suffix_sum_2d(profile_q2.histograms[0, 0])
+    assert int(surv_q2[14, 20]) == 1
+    assert int(surv_q2[15, 20]) == 0
+
+    profile_q0 = QualityProfiler(trim_left_f=5, trunc_q=0, max_ee_values=(2,)).profile(
+        FastqPairSource(r1_path, r2_path)
+    )
+    surv_q0 = _suffix_sum_2d(profile_q0.histograms[0, 0])
+    assert int(surv_q0[20, 20]) == 1
+
+
 def test_profiler_rejects_invalid_phred_bytes(tmp_path: Path) -> None:
     # ASCII 127 is outside valid Phred+33 range (33..126)
     r1_path = write_fastq(tmp_path / "bad_R1.fastq", [("r1", "ACGT", "III\x7f")], compress=False)

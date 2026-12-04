@@ -77,6 +77,7 @@ def _compute_max_trunc_matrix(
     trim_left: int,
     max_ee_values: tuple[int, ...],
     allow_n: bool,
+    trunc_q: int,
 ) -> tuple[NDArray[np.intp], int]:
     mat, max_len = _quals_to_matrix(quals)
     batch_size: int = len(quals)
@@ -89,6 +90,15 @@ def _compute_max_trunc_matrix(
     cum_ee: NDArray[np.float64] = np.cumsum(_ERROR_PROB_LUT[trimmed_quals], axis=1)
     n_limits: NDArray[np.intp] | None = None if allow_n else _first_n_limits(seqs, trim_left)
 
+    # DADA2 truncQ truncates at the first base with Q <= trunc_q after trimLeft.
+    q_limits: NDArray[np.intp] | None = None
+    if trunc_q > 0:
+        q_threshold: int = _PHRED_OFFSET + trunc_q
+        low_q_mask: NDArray[np.bool_] = trimmed_quals <= q_threshold
+        has_low_q: NDArray[np.bool_] = np.any(low_q_mask, axis=1)
+        first_low_q: NDArray[np.intp] = np.argmax(low_q_mask, axis=1)
+        q_limits = np.where(has_low_q, trim_left + first_low_q, max_len)
+
     result: NDArray[np.intp] = np.empty((num_ee, batch_size), dtype=np.intp)
     for idx, max_ee in enumerate(max_ee_values):
         passing_bases: NDArray[np.intp] = np.sum(
@@ -99,6 +109,8 @@ def _compute_max_trunc_matrix(
         max_trunc: NDArray[np.intp] = np.where(passing_bases > 0, trim_left + passing_bases, 0)
         if n_limits is not None:
             max_trunc = np.minimum(max_trunc, n_limits)
+        if q_limits is not None:
+            max_trunc = np.minimum(max_trunc, q_limits)
         result[idx] = max_trunc
 
     return result, max_len
@@ -111,11 +123,14 @@ class QualityProfiler:
         trim_left_r: int = 0,
         max_ee_values: tuple[int, ...] = (1, 2, 3, 4, 5),
         allow_n: bool = False,
+        trunc_q: int = 2,
         batch_size: int = 4096,
         max_pairs: int | None = None,
     ) -> None:
         if trim_left_f < 0 or trim_left_r < 0:
             raise ValueError("trim_left values must be non-negative")
+        if trunc_q < 0:
+            raise ValueError("trunc_q must be non-negative")
         if not max_ee_values or any(v <= 0 for v in max_ee_values):
             raise ValueError("max_ee_values must contain positive integers")
         if batch_size <= 0:
@@ -127,6 +142,7 @@ class QualityProfiler:
         self._trim_left_r: int = trim_left_r
         self._max_ee_values: tuple[int, ...] = tuple(sorted(set(max_ee_values)))
         self._allow_n: bool = allow_n
+        self._trunc_q: int = trunc_q
         self._batch_size: int = batch_size
         self._max_pairs: int | None = max_pairs
 
@@ -161,6 +177,7 @@ class QualityProfiler:
                 trim_left=self._trim_left_f,
                 max_ee_values=self._max_ee_values,
                 allow_n=self._allow_n,
+                trunc_q=self._trunc_q,
             )
             t_max_r, batch_max_r = _compute_max_trunc_matrix(
                 seqs=r2_seqs,
@@ -168,6 +185,7 @@ class QualityProfiler:
                 trim_left=self._trim_left_r,
                 max_ee_values=self._max_ee_values,
                 allow_n=self._allow_n,
+                trunc_q=self._trunc_q,
             )
 
             observed_max_f = max(observed_max_f, batch_max_f)
@@ -206,6 +224,7 @@ class QualityProfiler:
             max_len_r=observed_max_r,
             trim_left_f=self._trim_left_f,
             trim_left_r=self._trim_left_r,
+            trunc_q=self._trunc_q,
             max_ee_values=self._max_ee_values,
             histograms=histograms,
         )

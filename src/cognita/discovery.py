@@ -33,6 +33,8 @@ class SampleSource(Protocol):
 
     def iter_batches(self, batch_size: int = 4096) -> Iterator[ReadPairBatch]: ...
 
+    def iter_sample_streams(self, batch_size: int = 4096) -> Iterator[Iterator[ReadPairBatch]]: ...
+
 
 @dataclass(slots=True, frozen=True)
 class FastqPair:
@@ -174,6 +176,9 @@ class FastqPairSource:
         ) as reader:
             yield from _stream_dnaio_batches(reader, batch_size, self._pair.sample_id)
 
+    def iter_sample_streams(self, batch_size: int = 4096) -> Iterator[Iterator[ReadPairBatch]]:
+        yield self.iter_batches(batch_size=batch_size)
+
 
 class DirectorySampleSource:
     def __init__(self, directory: Path) -> None:
@@ -201,10 +206,17 @@ class DirectorySampleSource:
     def pairs(self) -> tuple[FastqPair, ...]:
         return self._pairs
 
+    def _iter_pair(self, pair: FastqPair, batch_size: int) -> Iterator[ReadPairBatch]:
+        with dnaio.open(pair.r1, pair.r2, fileformat="fastq", mode="r") as reader:
+            yield from _stream_dnaio_batches(reader, batch_size, pair.sample_id)
+
     def iter_batches(self, batch_size: int = 4096) -> Iterator[ReadPairBatch]:
         for pair in self._pairs:
-            with dnaio.open(pair.r1, pair.r2, fileformat="fastq", mode="r") as reader:
-                yield from _stream_dnaio_batches(reader, batch_size, pair.sample_id)
+            yield from self._iter_pair(pair, batch_size)
+
+    def iter_sample_streams(self, batch_size: int = 4096) -> Iterator[Iterator[ReadPairBatch]]:
+        for pair in self._pairs:
+            yield self._iter_pair(pair, batch_size)
 
 
 @dataclass(slots=True, frozen=True)
@@ -318,20 +330,33 @@ class Qiime2ArchiveSource:
     def description(self) -> str:
         return str(self._archive_path)
 
+    def _iter_archive_pair(
+        self,
+        zf: zipfile.ZipFile,
+        pair: _ArchivePair,
+        batch_size: int,
+    ) -> Iterator[ReadPairBatch]:
+        with (
+            _open_archive_stream(zf, pair.r1_member) as r1_stream,
+            _open_archive_stream(zf, pair.r2_member) as r2_stream,
+            dnaio.open(
+                r1_stream,
+                r2_stream,
+                fileformat="fastq",
+                mode="r",
+            ) as reader,
+        ):
+            yield from _stream_dnaio_batches(reader, batch_size, pair.sample_id)
+
     def iter_batches(self, batch_size: int = 4096) -> Iterator[ReadPairBatch]:
         with zipfile.ZipFile(self._archive_path, "r") as zf:
             for pair in self._pairs:
-                with (
-                    _open_archive_stream(zf, pair.r1_member) as r1_stream,
-                    _open_archive_stream(zf, pair.r2_member) as r2_stream,
-                    dnaio.open(
-                        r1_stream,
-                        r2_stream,
-                        fileformat="fastq",
-                        mode="r",
-                    ) as reader,
-                ):
-                    yield from _stream_dnaio_batches(reader, batch_size, pair.sample_id)
+                yield from self._iter_archive_pair(zf, pair, batch_size)
+
+    def iter_sample_streams(self, batch_size: int = 4096) -> Iterator[Iterator[ReadPairBatch]]:
+        with zipfile.ZipFile(self._archive_path, "r") as zf:
+            for pair in self._pairs:
+                yield self._iter_archive_pair(zf, pair, batch_size)
 
 
 def open_sample_source(

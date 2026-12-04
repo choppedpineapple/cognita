@@ -131,6 +131,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional cap on total read pairs profiled (default: stream all read pairs).",
     )
     parser.add_argument(
+        "--trunc-q",
+        type=int,
+        default=2,
+        help=(
+            "Truncate reads at the first base with Phred quality <= trunc-q "
+            "(matches DADA2 --p-trunc-q; set 0 to disable). Default: 2."
+        ),
+    )
+    parser.add_argument(
         "--allow-n",
         action="store_true",
         help="Do not discard reads containing ambiguous N bases (DADA2 default is maxN=0).",
@@ -182,6 +191,32 @@ def _write_text_atomic(path: Path, content: str) -> None:
     tmp_path.replace(path)
 
 
+def _collect_warnings(amplicon: AmpliconEstimate, best: TrimCandidate) -> tuple[str, ...]:
+    warnings: list[str] = []
+    if amplicon.source == "estimated" and amplicon.sampled_pairs > 0:
+        merge_rate: float = amplicon.merged_pairs / amplicon.sampled_pairs
+        if merge_rate < 0.30:
+            warnings.append(
+                f"Low overlap rate during amplicon estimation ({merge_rate * 100:.1f}%); "
+                "verify --amplicon-length manually."
+            )
+        if (
+            amplicon.median is not None
+            and amplicon.p95 is not None
+            and (amplicon.p95 - amplicon.median) > 40
+        ):
+            warnings.append(
+                f"Wide estimated amplicon length spread (median={amplicon.median} bp, "
+                f"p95={amplicon.p95} bp); inspect for primer dimers or mixed targets."
+            )
+    if best.retention_pct < 50.0:
+        warnings.append(
+            f"Low predicted retention ({best.retention_pct:.1f}%); consider relaxing "
+            "--max-ee (e.g. 1,2,3,4,5) or lowering --min-overlap (minimum 12 for DADA2)."
+        )
+    return tuple(warnings)
+
+
 def run_analysis(args: argparse.Namespace) -> AnalysisReport:
     source: SampleSource = open_sample_source(
         input_path=args.input,
@@ -228,6 +263,7 @@ def run_analysis(args: argparse.Namespace) -> AnalysisReport:
         trim_left_r=args.trim_left_r,
         max_ee_values=args.max_ee,
         allow_n=args.allow_n,
+        trunc_q=args.trunc_q,
         max_pairs=args.max_reads,
     )
     profile: QualityProfile = profiler.profile(source)
@@ -247,6 +283,10 @@ def run_analysis(args: argparse.Namespace) -> AnalysisReport:
     if not rankings:
         raise ValueError("No valid trimming parameters found for the given constraints")
 
+    warnings: tuple[str, ...] = _collect_warnings(amplicon, rankings[0])
+    for warning in warnings:
+        logger.warning("%s", warning)
+
     return AnalysisReport(
         tool="cognita",
         version=__version__,
@@ -259,8 +299,10 @@ def run_analysis(args: argparse.Namespace) -> AnalysisReport:
         min_overlap=args.min_overlap,
         trim_left_f=profile.trim_left_f,
         trim_left_r=profile.trim_left_r,
+        trunc_q=profile.trunc_q,
         best=rankings[0],
         rankings=rankings,
+        warnings=warnings,
     )
 
 
@@ -281,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     output_text: str = (
-        f"{report.best.qiime2_flags()}\n"
+        f"{report.best.qiime2_flags(trunc_q=report.trunc_q)}\n"
         if args.qiime2_flags
         else f"{json.dumps(report.to_dict(), indent=2)}\n"
     )

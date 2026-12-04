@@ -53,6 +53,7 @@ class QualityProfile:
     max_len_r: int
     trim_left_f: int
     trim_left_r: int
+    trunc_q: int
     max_ee_values: tuple[int, ...]
     histograms: NDArray[np.uint64]
 
@@ -86,12 +87,13 @@ class TrimCandidate:
             "score": round(self.score, 2),
         }
 
-    def qiime2_flags(self) -> str:
+    def qiime2_flags(self, trunc_q: int = 2) -> str:
         return (
             f"--p-trim-left-f {self.trim_left_f} "
             f"--p-trim-left-r {self.trim_left_r} "
             f"--p-trunc-len-f {self.trunc_len_f} "
             f"--p-trunc-len-r {self.trunc_len_r} "
+            f"--p-trunc-q {trunc_q} "
             f"--p-max-ee-f {self.max_ee_f} "
             f"--p-max-ee-r {self.max_ee_r}"
         )
@@ -110,8 +112,10 @@ class AnalysisReport:
     min_overlap: int
     trim_left_f: int
     trim_left_r: int
+    trunc_q: int
     best: TrimCandidate
     rankings: tuple[TrimCandidate, ...]
+    warnings: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
@@ -126,7 +130,9 @@ class AnalysisReport:
             "min_overlap": self.min_overlap,
             "trim_left_f": self.trim_left_f,
             "trim_left_r": self.trim_left_r,
+            "trunc_q": self.trunc_q,
+            "warnings": list(self.warnings),
             "best": self.best.to_dict(),
-            "qiime2_dada2_flags": self.best.qiime2_flags(),
+            "qiime2_dada2_flags": self.best.qiime2_flags(trunc_q=self.trunc_q),
             "rankings": [candidate.to_dict() for candidate in self.rankings],
         }

@@ -65,5 +65,22 @@ def test_cli_writes_atomic_output_file_and_qiime2_flags(
     assert "--p-max-ee-f" in flags
 
 
+def test_cli_emits_warning_on_low_retention(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rng = random.Random(88)
+    q_bad = chr(33 + 2)
+    r1_recs = [(f"r_{i}", "".join(rng.choices("ACGT", k=200)), q_bad * 200) for i in range(10)]
+    r2_recs = [(f"r_{i}", "".join(rng.choices("ACGT", k=200)), q_bad * 200) for i in range(10)]
+    r1_path = write_fastq(tmp_path / "low_R1.fastq.gz", r1_recs)
+    r2_path = write_fastq(tmp_path / "low_R2.fastq.gz", r2_recs)
+
+    assert main(["-1", str(r1_path), "-2", str(r2_path), "-a", "250"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["best"]["retention_pct"] == 0.0
+    assert any("Low predicted retention" in w for w in payload["warnings"])
+
+
 def test_cli_returns_nonzero_on_missing_input() -> None:
     assert main(["-i", "/nonexistent/path/to/reads"]) == 1
