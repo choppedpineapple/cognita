@@ -156,3 +156,7 @@ uv run pytest
 ## License
 
 MIT License. See [LICENSE](LICENSE).
+
+## How it was built
+
+I planned the workflow and designed each stage, then used Antigravity CLI to implement one stage at a time, testing each before moving on to the next. Custom skill files drive the agent's code review and testing, and custom instructions require full type annotations (variables and data structures, not just functions) and keep memory use and speed in view for large paired-end FASTQ files and QIIME 2 artifacts. Code is checked with ruff, ty, pyrefly and pytest.
