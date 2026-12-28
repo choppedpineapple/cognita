@@ -1,6 +1,6 @@
 [project]
 name = "cognita"
-version = "0.1.0"
+version = "1.0.0"
 description = "Fast streaming trimming parameter predictor for paired-end 16S rRNA denoising with DADA2"
 readme = "README.md"
 license = { file = "LICENSE" }

@@ -252,7 +252,7 @@ def _iter_fasta_gz(path: Path) -> Iterable[tuple[str, str]]:
         yield header, "".join(chunks).upper().replace("U", "T")
 
 
-def _edit_distance(a: str, b: str) -> int:
+def edit_distance(a: str, b: str) -> int:
     if a == b:
         return 0
     if len(a) < len(b):
@@ -271,7 +271,7 @@ def _pairwise_divergence(a: str, b: str) -> float:
     max_len: int = max(len(a), len(b))
     if max_len == 0:
         return 0.0
-    return _edit_distance(a, b) / max_len
+    return edit_distance(a, b) / max_len
 
 
 def select_truth_sequences(rdp_path: Path, spec: RegionSpec) -> tuple[list[TruthSequence], float]:

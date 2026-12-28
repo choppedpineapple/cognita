@@ -109,7 +109,8 @@ main <- function() {
     true_asvs = 0L,
     false_asvs = 0L,
     reads_true_asvs = 0L,
-    reads_false_asvs = 0L
+    reads_false_asvs = 0L,
+    false_asv_records = list()
   )
 
   tryCatch(
@@ -183,6 +184,16 @@ main <- function() {
       result$false_asvs <- as.integer(sum(!is_true))
       result$reads_true_asvs <- as.integer(sum(asv_counts[is_true]))
       result$reads_false_asvs <- as.integer(sum(asv_counts[!is_true]))
+      false_idx <- which(!is_true)
+      if (length(false_idx) > 0L) {
+        false_ord <- false_idx[order(asv_counts[false_idx], decreasing = TRUE)]
+        result$false_asv_records <- lapply(false_ord, function(i) {
+          list(
+            sequence = unname(asv_seqs[[i]]),
+            count = as.integer(unname(asv_counts[[i]]))
+          )
+        })
+      }
     },
     error = function(e) {
       result$status <<- paste("dada2_error:", conditionMessage(e))

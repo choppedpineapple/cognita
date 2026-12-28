@@ -16,6 +16,7 @@ Paired-end FASTQ(.gz) or QIIME 2 demux .qza
 ## Features
 
 - Works without primer lengths or amplicon length: when `-a` is omitted, estimates the sequenced amplicon length directly from overlapping read pairs (requires overlapping R1/R2 reads).
+- One amplicon region per run: `cognita` assumes all samples in an input target a single amplicon region; run separate analyses if you have mixed regions (for example, V4 and V3-V4).
 - Empirical joint retention: computes exact paired-end retention over the input reads for `trimLeft`, `truncLen`, `truncQ` (default 2), `maxEE`, and `maxN=0` using 2D histograms rather than a normal-distribution approximation. Note that PhiX filtering (`rm.phix`) is not modeled.
 - Streaming with bounded memory: reads FASTQ and `.qza` files in small batches with `dnaio` and stores summary counts in 2D NumPy histograms, so memory stays constant with respect to read count.
 - Direct QIIME 2 support: accepts a directory of paired FASTQ/FASTQ.GZ files, an explicit R1/R2 file pair, or a QIIME 2 demultiplexed `.qza` archive (`SampleData[PairedEndSequencesWithQuality]`) without extracting it to disk.
@@ -112,7 +113,7 @@ By default, `cognita` writes JSON to stdout with the top recommendation in `best
 ```json
 {
   "tool": "cognita",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "input": "demux-paired-end.qza",
   "samples_processed": 61,
   "total_read_pairs": 42332,
@@ -161,6 +162,33 @@ score = retention_pct - ((max_ee_f - 1)^2 + (max_ee_r - 1)^2)
 ```
 
 This rewards high read-pair retention while penalizing loose `maxEE` thresholds that admit noisy reads into DADA2's error model.
+
+## Benchmarks
+
+The repository includes a reproducible benchmark on **simulated data only** comparing `cognita` (automatic amplicon estimation, no `-a`) against `FIGARO` (given the true max amplicon length `-a`, with `-f 1 -r 1` because FIGARO 1.1.2 rejects `-f 0 -r 0`), a fixed preset, and no truncation (`truncLen=0/0`, `maxEE=2/2`), all evaluated through one shared DADA2 script (`benchmarks/run_dada2.R`, DADA2 1.38.0). Each region uses 25 primer-removed RDP Release 19 sequences (>3% pairwise edit divergence), 4 samples x 8,000 read pairs, uneven log-normal abundances, real MiSeq quality strings (`2x250` for V4; `2x300` for V3-V4) with matched substitution errors, and 3 random seeds (`101, 202, 303`).
+
+Means across the 3 seeds (`cognita` 1.0.0 vs `FIGARO` 1.1.2):
+
+| Region | Method | Filtered % | Final % | True ASVs (/25) | False ASVs | Tool Time (s) | Tool Peak Mem (MB) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| V4 (2x250) | `cognita` | 98.34 | 98.32 | 25.0 | 0.3 | 0.70 | 79.0 |
+| V4 (2x250) | `figaro` | 94.24 | 94.24 | 25.0 | 0.0 | 22.30 | 151.0 |
+| V3-V4 (2x300) | `cognita` | 59.98 | 59.68 | 25.0 | 0.0 | 0.78 | 88.6 |
+| V3-V4 (2x300) | `figaro` | 75.71 | 75.32 | 25.0 | 0.0 | 19.34 | 134.9 |
+
+Notable losses and caveats:
+
+- **Simulated data only**: these results measure synthetic communities with real MiSeq quality profiles and do not establish an overall winner.
+- **V4 false ASV (`cognita`)**: on 1 of 3 seeds (`202`), `cognita` produced 1 false ASV (count = 1, edit distance 10 to nearest truth; recorded in [benchmarks/false_asvs.csv](benchmarks/false_asvs.csv)), while `FIGARO` produced 0 false ASVs across all 3 seeds.
+- **V3-V4 read retention (`cognita`)**: `cognita` retained fewer reads than `FIGARO` (59.68% vs 75.32% final) because `cognita`'s default `--max-ee` grid caps at `1..5` (picking `4/4`), whereas `FIGARO` selected looser thresholds (`6/6` or `6/5`). Both recovered 25/25 true ASVs and 0 false ASVs; fixed preset (`280/220`, `maxEE=2/5`) dropped to 22.00% final reads and missed 1 true ASV on seed `101`, and no truncation failed on all 3 V3-V4 seeds.
+
+Reproducing the benchmark requires `uv` and `micromamba` on `PATH` (to build `benchmarks/.env` from `benchmarks/environment.yml`):
+
+```bash
+uv run python -m benchmarks.run_benchmark
+```
+
+Full per-run metrics, tool versions, seeds, and baseline rows are in [benchmarks/SUMMARY.md](benchmarks/SUMMARY.md), [benchmarks/results.csv](benchmarks/results.csv), and [benchmarks/false_asvs.csv](benchmarks/false_asvs.csv).
 
 ## Development
 

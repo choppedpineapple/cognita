@@ -26,6 +26,7 @@ from benchmarks.simulate import (
     RegionSpec,
     SimulatedDataset,
     TruthSequence,
+    edit_distance,
     ensure_raw_data,
     select_truth_sequences,
     simulate_dataset,
@@ -69,6 +70,11 @@ class _CondaMetaJson(TypedDict, total=False):
     version: str
 
 
+class _FalseAsvJson(TypedDict):
+    sequence: str
+    count: int
+
+
 class _Dada2Json(TypedDict):
     status: str
     dada2_version: str
@@ -84,6 +90,7 @@ class _Dada2Json(TypedDict):
     false_asvs: int
     reads_true_asvs: int
     reads_false_asvs: int
+    false_asv_records: list[_FalseAsvJson]
 
 
 class _CognitaBestJson(TypedDict):
@@ -138,6 +145,16 @@ class BenchmarkRow:
     tool_peak_mem_mb: float | None
     dada2_runtime_s: float | None
     dada2_peak_mem_mb: float | None
+
+
+@dataclass(slots=True, frozen=True)
+class FalseAsvRow:
+    region: RegionName
+    seed: int
+    method: MethodName
+    sequence: str
+    count: int
+    edit_distance_to_nearest_truth: int
 
 
 @dataclass(slots=True, frozen=True)
@@ -228,7 +245,7 @@ def _detect_versions(env_dir: Path) -> ToolVersions:
         figaro=figaro_ver,
         r_version=r_ver,
         dada2=dada2_ver,
-        platform_info=f"{platform.system()} {platform.release()} ({platform.machine()})",
+        platform_info=f"{platform.system()} ({platform.machine()})",
     )
 
 
@@ -378,39 +395,43 @@ def _run_dada2_eval(
     env_dir: Path,
     dada2_script: Path,
     dataset: SimulatedDataset,
+    truth_seqs: list[TruthSequence],
     selection: TrimSelection,
     method: MethodName,
     method_dir: Path,
     threads: int,
-) -> BenchmarkRow:
+) -> tuple[BenchmarkRow, list[FalseAsvRow]]:
     if selection.error is not None:
-        return BenchmarkRow(
-            region=dataset.region,
-            seed=dataset.seed,
-            method=method,
-            status=selection.error,
-            true_amplicon_len=dataset.true_amplicon_length,
-            estimated_amplicon_len=selection.estimated_amplicon_len,
-            trunc_len_f=None,
-            trunc_len_r=None,
-            max_ee_f=None,
-            max_ee_r=None,
-            trunc_q=selection.trunc_q,
-            truth_asvs=25,
-            true_asvs=0,
-            false_asvs=0,
-            reads_in=dataset.total_pairs,
-            reads_filtered=0,
-            pct_reads_filtered=0.0,
-            reads_merged=0,
-            reads_final=0,
-            pct_reads_final=0.0,
-            predicted_retention_pct=selection.predicted_retention_pct,
-            retention_diff_pp=None,
-            tool_runtime_s=selection.tool_runtime_s,
-            tool_peak_mem_mb=selection.tool_peak_mem_mb,
-            dada2_runtime_s=None,
-            dada2_peak_mem_mb=None,
+        return (
+            BenchmarkRow(
+                region=dataset.region,
+                seed=dataset.seed,
+                method=method,
+                status=selection.error,
+                true_amplicon_len=dataset.true_amplicon_length,
+                estimated_amplicon_len=selection.estimated_amplicon_len,
+                trunc_len_f=None,
+                trunc_len_r=None,
+                max_ee_f=None,
+                max_ee_r=None,
+                trunc_q=selection.trunc_q,
+                truth_asvs=25,
+                true_asvs=0,
+                false_asvs=0,
+                reads_in=dataset.total_pairs,
+                reads_filtered=0,
+                pct_reads_filtered=0.0,
+                reads_merged=0,
+                reads_final=0,
+                pct_reads_final=0.0,
+                predicted_retention_pct=selection.predicted_retention_pct,
+                retention_diff_pp=None,
+                tool_runtime_s=selection.tool_runtime_s,
+                tool_peak_mem_mb=selection.tool_peak_mem_mb,
+                dada2_runtime_s=None,
+                dada2_peak_mem_mb=None,
+            ),
+            [],
         )
 
     dada2_work: Path = method_dir / "dada2_work"
@@ -450,33 +471,36 @@ def _run_dada2_eval(
 
     if run.returncode != 0 or not out_json.is_file():
         err: str = " ".join(run.stderr.splitlines()).strip() or f"exit {run.returncode}"
-        return BenchmarkRow(
-            region=dataset.region,
-            seed=dataset.seed,
-            method=method,
-            status=f"dada2_process_failed: {err[:240]}",
-            true_amplicon_len=dataset.true_amplicon_length,
-            estimated_amplicon_len=selection.estimated_amplicon_len,
-            trunc_len_f=selection.trunc_len_f,
-            trunc_len_r=selection.trunc_len_r,
-            max_ee_f=selection.max_ee_f,
-            max_ee_r=selection.max_ee_r,
-            trunc_q=selection.trunc_q,
-            truth_asvs=25,
-            true_asvs=0,
-            false_asvs=0,
-            reads_in=dataset.total_pairs,
-            reads_filtered=0,
-            pct_reads_filtered=0.0,
-            reads_merged=0,
-            reads_final=0,
-            pct_reads_final=0.0,
-            predicted_retention_pct=selection.predicted_retention_pct,
-            retention_diff_pp=None,
-            tool_runtime_s=selection.tool_runtime_s,
-            tool_peak_mem_mb=selection.tool_peak_mem_mb,
-            dada2_runtime_s=run.runtime_s,
-            dada2_peak_mem_mb=run.peak_mem_mb,
+        return (
+            BenchmarkRow(
+                region=dataset.region,
+                seed=dataset.seed,
+                method=method,
+                status=f"dada2_process_failed: {err[:240]}",
+                true_amplicon_len=dataset.true_amplicon_length,
+                estimated_amplicon_len=selection.estimated_amplicon_len,
+                trunc_len_f=selection.trunc_len_f,
+                trunc_len_r=selection.trunc_len_r,
+                max_ee_f=selection.max_ee_f,
+                max_ee_r=selection.max_ee_r,
+                trunc_q=selection.trunc_q,
+                truth_asvs=25,
+                true_asvs=0,
+                false_asvs=0,
+                reads_in=dataset.total_pairs,
+                reads_filtered=0,
+                pct_reads_filtered=0.0,
+                reads_merged=0,
+                reads_final=0,
+                pct_reads_final=0.0,
+                predicted_retention_pct=selection.predicted_retention_pct,
+                retention_diff_pp=None,
+                tool_runtime_s=selection.tool_runtime_s,
+                tool_peak_mem_mb=selection.tool_peak_mem_mb,
+                dada2_runtime_s=run.runtime_s,
+                dada2_peak_mem_mb=run.peak_mem_mb,
+            ),
+            [],
         )
 
     res = cast(_Dada2Json, json.loads(out_json.read_text(encoding="utf-8")))
@@ -486,33 +510,49 @@ def _run_dada2_eval(
         if selection.predicted_retention_pct is not None
         else None
     )
-    return BenchmarkRow(
-        region=dataset.region,
-        seed=dataset.seed,
-        method=method,
-        status=res["status"],
-        true_amplicon_len=dataset.true_amplicon_length,
-        estimated_amplicon_len=selection.estimated_amplicon_len,
-        trunc_len_f=selection.trunc_len_f,
-        trunc_len_r=selection.trunc_len_r,
-        max_ee_f=selection.max_ee_f,
-        max_ee_r=selection.max_ee_r,
-        trunc_q=selection.trunc_q,
-        truth_asvs=res["truth_count"],
-        true_asvs=res["true_asvs"],
-        false_asvs=res["false_asvs"],
-        reads_in=res["reads_in"],
-        reads_filtered=res["reads_filtered"],
-        pct_reads_filtered=pct_filtered,
-        reads_merged=res["reads_merged"],
-        reads_final=res["reads_final"],
-        pct_reads_final=float(res["pct_reads_final"]),
-        predicted_retention_pct=selection.predicted_retention_pct,
-        retention_diff_pp=ret_diff,
-        tool_runtime_s=selection.tool_runtime_s,
-        tool_peak_mem_mb=selection.tool_peak_mem_mb,
-        dada2_runtime_s=run.runtime_s,
-        dada2_peak_mem_mb=run.peak_mem_mb,
+    false_rows: list[FalseAsvRow] = [
+        FalseAsvRow(
+            region=dataset.region,
+            seed=dataset.seed,
+            method=method,
+            sequence=rec["sequence"],
+            count=rec["count"],
+            edit_distance_to_nearest_truth=min(
+                edit_distance(rec["sequence"], truth.sequence) for truth in truth_seqs
+            ),
+        )
+        for rec in res["false_asv_records"]
+    ]
+    return (
+        BenchmarkRow(
+            region=dataset.region,
+            seed=dataset.seed,
+            method=method,
+            status=res["status"],
+            true_amplicon_len=dataset.true_amplicon_length,
+            estimated_amplicon_len=selection.estimated_amplicon_len,
+            trunc_len_f=selection.trunc_len_f,
+            trunc_len_r=selection.trunc_len_r,
+            max_ee_f=selection.max_ee_f,
+            max_ee_r=selection.max_ee_r,
+            trunc_q=selection.trunc_q,
+            truth_asvs=res["truth_count"],
+            true_asvs=res["true_asvs"],
+            false_asvs=res["false_asvs"],
+            reads_in=res["reads_in"],
+            reads_filtered=res["reads_filtered"],
+            pct_reads_filtered=pct_filtered,
+            reads_merged=res["reads_merged"],
+            reads_final=res["reads_final"],
+            pct_reads_final=float(res["pct_reads_final"]),
+            predicted_retention_pct=selection.predicted_retention_pct,
+            retention_diff_pp=ret_diff,
+            tool_runtime_s=selection.tool_runtime_s,
+            tool_peak_mem_mb=selection.tool_peak_mem_mb,
+            dada2_runtime_s=run.runtime_s,
+            dada2_peak_mem_mb=run.peak_mem_mb,
+        ),
+        false_rows,
     )
 
 
@@ -600,6 +640,42 @@ def _write_csv(path: Path, rows: list[BenchmarkRow]) -> None:
     tmp_path.replace(path)
 
 
+def _write_false_asvs_csv(path: Path, rows: list[FalseAsvRow]) -> None:
+    fieldnames: list[str] = [
+        "region",
+        "seed",
+        "method",
+        "sequence",
+        "count",
+        "edit_distance_to_nearest_truth",
+    ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        newline="",
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        delete=False,
+    ) as tmp:
+        tmp_path = Path(tmp.name)
+        writer = csv.DictWriter(tmp, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(
+                {
+                    "region": row.region,
+                    "seed": row.seed,
+                    "method": row.method,
+                    "sequence": row.sequence,
+                    "count": row.count,
+                    "edit_distance_to_nearest_truth": row.edit_distance_to_nearest_truth,
+                }
+            )
+    tmp_path.replace(path)
+
+
 def _mean_str(values: list[float], decimals: int = 2) -> str:
     if not values:
         return "—"
@@ -609,6 +685,7 @@ def _mean_str(values: list[float], decimals: int = 2) -> str:
 def _write_summary(
     path: Path,
     rows: list[BenchmarkRow],
+    false_asv_rows: list[FalseAsvRow],
     versions: ToolVersions,
     seeds: tuple[int, ...],
     region_stats: dict[RegionName, tuple[int, int, int, float]],
@@ -619,11 +696,14 @@ def _write_summary(
         "",
         "## Reproduce",
         "",
+        "Requires `uv` and `micromamba` on `PATH` (automatically creates `benchmarks/.env` "
+        "from `benchmarks/environment.yml`).",
+        "",
         "```bash",
         "uv run python -m benchmarks.run_benchmark",
         "```",
         "",
-        "Full per-run data: `benchmarks/results.csv`.",
+        "Full per-run data: `benchmarks/results.csv`. False ASVs: `benchmarks/false_asvs.csv`.",
         "",
         "## Versions and Seeds",
         "",
@@ -729,6 +809,17 @@ def _write_summary(
         )
     else:
         lines.append("- All runs completed with `status=ok`.")
+    if false_asv_rows:
+        lines.extend(
+            f"- **False ASV ({row.region} / seed `{row.seed}` / `{row.method}`)**: "
+            f"count={row.count}, length={len(row.sequence)} bp, "
+            f"edit distance to nearest truth={row.edit_distance_to_nearest_truth} "
+            "(sequence in `benchmarks/false_asvs.csv`)."
+            for row in false_asv_rows
+        )
+    else:
+        lines.append("- No false ASVs were produced in any run.")
+    lines.append("- Results are from simulated data only and do not establish an overall winner.")
     lines.append(
         "- `no_truncation` uses DADA2's `truncLen=c(0, 0)` with standard "
         "`maxEE=c(2, 2)` and `truncQ=2`."
@@ -792,6 +883,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output CSV path. Default: benchmarks/results.csv.",
     )
     parser.add_argument(
+        "--output-false-asvs",
+        type=Path,
+        default=bench_dir / "false_asvs.csv",
+        help="Output false ASVs CSV path. Default: benchmarks/false_asvs.csv.",
+    )
+    parser.add_argument(
         "--output-summary",
         type=Path,
         default=bench_dir / "SUMMARY.md",
@@ -851,6 +948,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     rows: list[BenchmarkRow] = []
+    false_asv_rows: list[FalseAsvRow] = []
     for region in REGIONS:
         spec = REGION_SPECS[region]
         truth_seqs, min_div = truth_by_region[region]
@@ -881,16 +979,18 @@ def main(argv: list[str] | None = None) -> int:
                     env_dir=env_dir,
                     method_dir=method_dir,
                 )
-                row: BenchmarkRow = _run_dada2_eval(
+                row, method_false_asvs = _run_dada2_eval(
                     env_dir=env_dir,
                     dada2_script=dada2_script,
                     dataset=dataset,
+                    truth_seqs=truth_seqs,
                     selection=selection,
                     method=method,
                     method_dir=method_dir,
                     threads=args.threads,
                 )
                 rows.append(row)
+                false_asv_rows.extend(method_false_asvs)
                 logger.info(
                     "%s seed=%d %-13s status=%s trunc=%s/%s maxEE=%s/%s "
                     "ASVs=%d true/%d false filt=%.1f%% final=%.1f%%",
@@ -909,15 +1009,19 @@ def main(argv: list[str] | None = None) -> int:
                 )
 
     _write_csv(args.output_csv, rows)
+    _write_false_asvs_csv(args.output_false_asvs, false_asv_rows)
     _write_summary(
         path=args.output_summary,
         rows=rows,
+        false_asv_rows=false_asv_rows,
         versions=versions,
         seeds=args.seeds,
         region_stats=region_stats,
         threads=args.threads,
     )
-    logger.info("Wrote %s and %s", args.output_csv, args.output_summary)
+    logger.info(
+        "Wrote %s, %s, and %s", args.output_csv, args.output_false_asvs, args.output_summary
+    )
     return 0
 
 
