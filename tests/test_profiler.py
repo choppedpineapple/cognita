@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from cognita.discovery import FastqPairSource
+from cognita.discovery import DirectorySampleSource, FastqPairSource
 from cognita.profiler import QualityProfiler
 from tests.conftest import write_fastq
 
@@ -116,3 +116,40 @@ def test_profiler_rejects_invalid_phred_bytes(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="Invalid Phred\\+33"):
         QualityProfiler(max_ee_values=(1,)).profile(FastqPairSource(r1_path, r2_path))
+
+
+def test_profiler_splits_max_pairs_evenly_and_stops_at_quota(tmp_path: Path) -> None:
+    q10 = chr(33 + 10)
+    q40 = chr(33 + 40)
+
+    # Sample A: 20 low-quality reads, then a malformed record.
+    a_r1 = "".join(f"@a_{i}\n{'A' * 20}\n+\n{q10 * 20}\n" for i in range(5)) + "BAD_HEADER\n"
+    a_r2 = "".join(f"@a_{i}\n{'T' * 20}\n+\n{q40 * 20}\n" for i in range(6))
+    (tmp_path / "A_R1.fastq").write_text(a_r1, encoding="ascii")
+    (tmp_path / "A_R2.fastq").write_text(a_r2, encoding="ascii")
+
+    # Sample B: 5 high-quality reads, then a malformed record.
+    b_r1 = "".join(f"@b_{i}\n{'A' * 20}\n+\n{q40 * 20}\n" for i in range(5)) + "BAD_HEADER\n"
+    b_r2 = "".join(f"@b_{i}\n{'T' * 20}\n+\n{q40 * 20}\n" for i in range(6))
+    (tmp_path / "B_R1.fastq").write_text(b_r1, encoding="ascii")
+    (tmp_path / "B_R2.fastq").write_text(b_r2, encoding="ascii")
+
+    # Odd max_pairs=11 across 2 samples -> quota = 11 // 2 = 5 per sample.
+    profile = QualityProfiler(max_ee_values=(1,), max_pairs=11).profile(
+        DirectorySampleSource(tmp_path)
+    )
+    assert profile.total_pairs == 10
+    surv = _suffix_sum_2d(profile.histograms[0, 0])
+    # All 10 survive at (10, 20), only Sample B's 5 survive at (20, 20).
+    assert int(surv[10, 20]) == 10
+    assert int(surv[20, 20]) == 5
+
+
+def test_profiler_rejects_max_pairs_below_sample_count(tmp_path: Path) -> None:
+    recs = [("r1", "A" * 20, "I" * 20)]
+    for name in ("A", "B", "C"):
+        write_fastq(tmp_path / f"{name}_R1.fastq.gz", recs)
+        write_fastq(tmp_path / f"{name}_R2.fastq.gz", recs)
+
+    with pytest.raises(ValueError, match="samples"):
+        QualityProfiler(max_ee_values=(1,), max_pairs=2).profile(DirectorySampleSource(tmp_path))

@@ -147,6 +147,15 @@ class QualityProfiler:
         self._max_pairs: int | None = max_pairs
 
     def profile(self, source: SampleSource) -> QualityProfile:
+        per_sample_cap: int | None = None
+        if self._max_pairs is not None:
+            if self._max_pairs < source.sample_count:
+                raise ValueError(
+                    f"--max-reads ({self._max_pairs}) cannot be less than the number of samples "
+                    f"({source.sample_count})"
+                )
+            per_sample_cap = self._max_pairs // source.sample_count
+
         num_ee: int = len(self._max_ee_values)
         cap_f: int = 1
         cap_r: int = 1
@@ -154,65 +163,57 @@ class QualityProfiler:
         total_pairs: int = 0
         observed_max_f: int = 0
         observed_max_r: int = 0
+        batch_size: int = (
+            min(self._batch_size, per_sample_cap)
+            if per_sample_cap is not None
+            else self._batch_size
+        )
 
-        for batch in source.iter_batches(batch_size=self._batch_size):
-            r1_seqs = batch.r1_seqs
-            r1_quals = batch.r1_quals
-            r2_seqs = batch.r2_seqs
-            r2_quals = batch.r2_quals
-
-            if self._max_pairs is not None:
-                remaining: int = self._max_pairs - total_pairs
-                if remaining <= 0:
-                    break
-                if batch.size > remaining:
-                    r1_seqs = r1_seqs[:remaining]
-                    r1_quals = r1_quals[:remaining]
-                    r2_seqs = r2_seqs[:remaining]
-                    r2_quals = r2_quals[:remaining]
-
-            t_max_f, batch_max_f = _compute_max_trunc_matrix(
-                seqs=r1_seqs,
-                quals=r1_quals,
-                trim_left=self._trim_left_f,
-                max_ee_values=self._max_ee_values,
-                allow_n=self._allow_n,
-                trunc_q=self._trunc_q,
-            )
-            t_max_r, batch_max_r = _compute_max_trunc_matrix(
-                seqs=r2_seqs,
-                quals=r2_quals,
-                trim_left=self._trim_left_r,
-                max_ee_values=self._max_ee_values,
-                allow_n=self._allow_n,
-                trunc_q=self._trunc_q,
-            )
-
-            observed_max_f = max(observed_max_f, batch_max_f)
-            observed_max_r = max(observed_max_r, batch_max_r)
-
-            needed_f: int = observed_max_f + 1
-            needed_r: int = observed_max_r + 1
-            if needed_f > cap_f or needed_r > cap_r:
-                grown: NDArray[np.uint64] = np.zeros(
-                    (num_ee, num_ee, max(cap_f, needed_f), max(cap_r, needed_r)),
-                    dtype=np.uint64,
+        for sample_stream in source.iter_sample_streams(
+            batch_size=batch_size,
+            max_pairs_per_sample=per_sample_cap,
+        ):
+            for batch in sample_stream:
+                t_max_f, batch_max_f = _compute_max_trunc_matrix(
+                    seqs=batch.r1_seqs,
+                    quals=batch.r1_quals,
+                    trim_left=self._trim_left_f,
+                    max_ee_values=self._max_ee_values,
+                    allow_n=self._allow_n,
+                    trunc_q=self._trunc_q,
                 )
-                grown[:, :, :cap_f, :cap_r] = histograms
-                histograms = grown
-                cap_f = histograms.shape[2]
-                cap_r = histograms.shape[3]
+                t_max_r, batch_max_r = _compute_max_trunc_matrix(
+                    seqs=batch.r2_seqs,
+                    quals=batch.r2_quals,
+                    trim_left=self._trim_left_r,
+                    max_ee_values=self._max_ee_values,
+                    allow_n=self._allow_n,
+                    trunc_q=self._trunc_q,
+                )
 
-            for i in range(num_ee):
-                row_offsets: NDArray[np.intp] = t_max_f[i] * cap_r
-                for j in range(num_ee):
-                    flat_idx: NDArray[np.intp] = row_offsets + t_max_r[j]
-                    counts: NDArray[np.intp] = np.bincount(flat_idx, minlength=cap_f * cap_r)
-                    histograms[i, j] += counts.reshape(cap_f, cap_r).astype(np.uint64)
+                observed_max_f = max(observed_max_f, batch_max_f)
+                observed_max_r = max(observed_max_r, batch_max_r)
 
-            total_pairs += len(r1_seqs)
-            if self._max_pairs is not None and total_pairs >= self._max_pairs:
-                break
+                needed_f: int = observed_max_f + 1
+                needed_r: int = observed_max_r + 1
+                if needed_f > cap_f or needed_r > cap_r:
+                    grown: NDArray[np.uint64] = np.zeros(
+                        (num_ee, num_ee, max(cap_f, needed_f), max(cap_r, needed_r)),
+                        dtype=np.uint64,
+                    )
+                    grown[:, :, :cap_f, :cap_r] = histograms
+                    histograms = grown
+                    cap_f = histograms.shape[2]
+                    cap_r = histograms.shape[3]
+
+                for i in range(num_ee):
+                    row_offsets: NDArray[np.intp] = t_max_f[i] * cap_r
+                    for j in range(num_ee):
+                        flat_idx: NDArray[np.intp] = row_offsets + t_max_r[j]
+                        counts: NDArray[np.intp] = np.bincount(flat_idx, minlength=cap_f * cap_r)
+                        histograms[i, j] += counts.reshape(cap_f, cap_r).astype(np.uint64)
+
+                total_pairs += batch.size
 
         if total_pairs == 0:
             raise ValueError("Input contains zero read pairs")

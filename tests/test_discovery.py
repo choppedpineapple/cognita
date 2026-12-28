@@ -1,3 +1,5 @@
+import logging
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -72,3 +74,136 @@ def test_open_sample_source_validates_arguments(tmp_path: Path) -> None:
     r1 = write_fastq(tmp_path / "a_R1.fastq", [("r1", "ACGT", "IIII")], compress=False)
     with pytest.raises(ValueError, match="Both --r1 and --r2"):
         open_sample_source(r1_path=r1)
+
+
+def test_directory_fails_and_lists_every_unpaired_fastq_even_with_valid_pairs(
+    tmp_path: Path,
+) -> None:
+    recs = [("r1", "ACGT", "IIII")]
+    write_fastq(tmp_path / "good_R1.fastq.gz", recs)
+    write_fastq(tmp_path / "good_R2.fastq.gz", recs)
+    bad_files = [
+        "unrecognized_a.fastq.gz",
+        "unrecognized_b.fq.gz",
+        "unrecognized_c.fastq",
+        "orphan1_R1.fastq.gz",
+        "orphan2_R2.fastq.gz",
+        "orphan3_R1.fq.gz",
+        "mismatch_R1.trimmed.fastq.gz",
+        "mismatch_R2.raw.fastq.gz",
+    ]
+    for name in bad_files:
+        write_fastq(tmp_path / name, recs, compress=name.endswith(".gz"))
+
+    with pytest.raises(ValueError) as exc_info:
+        DirectorySampleSource(tmp_path)
+
+    message = str(exc_info.value)
+    for name in bad_files:
+        assert name in message
+
+
+def test_directory_skips_illumina_index_files_with_warning(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    recs = [("r1", "ACGT", "IIII")]
+    write_fastq(tmp_path / "S1_S1_L001_R1_001.fastq.gz", recs)
+    write_fastq(tmp_path / "S1_S1_L001_R2_001.fastq.gz", recs)
+    write_fastq(tmp_path / "S1_S1_L001_I1_001.fastq.gz", recs)
+    write_fastq(tmp_path / "S1_S1_L001_I2_001.fastq.gz", recs)
+
+    with caplog.at_level(logging.WARNING):
+        source = DirectorySampleSource(tmp_path)
+
+    assert source.sample_count == 1
+    assert source.sample_names == ("S1_S1_L001",)
+    assert "S1_S1_L001_I1_001.fastq.gz" in caplog.text
+    assert "S1_S1_L001_I2_001.fastq.gz" in caplog.text
+
+
+def test_qza_without_manifest_rejects_unpaired_and_skips_index_with_warning(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    payload = b"@r1\nACGT\n+\nIIII\n"
+
+    bad_qza = tmp_path / "no_manifest_bad.qza"
+    with zipfile.ZipFile(bad_qza, "w") as zf:
+        zf.writestr("uuid/data/S1_R1.fastq", payload)
+        zf.writestr("uuid/data/S1_R2.fastq", payload)
+        zf.writestr("uuid/data/stray.fastq", payload)
+        zf.writestr("uuid/data/orphan_R1.fastq", payload)
+
+    with pytest.raises(ValueError) as exc_info:
+        Qiime2ArchiveSource(bad_qza)
+    assert "stray.fastq" in str(exc_info.value)
+    assert "orphan_R1.fastq" in str(exc_info.value)
+
+    idx_qza = tmp_path / "no_manifest_index.qza"
+    with zipfile.ZipFile(idx_qza, "w") as zf:
+        zf.writestr("uuid/data/S1_L001_R1_001.fastq", payload)
+        zf.writestr("uuid/data/S1_L001_R2_001.fastq", payload)
+        zf.writestr("uuid/data/S1_L001_I1_001.fastq", payload)
+
+    with caplog.at_level(logging.WARNING):
+        source = Qiime2ArchiveSource(idx_qza)
+    assert source.sample_count == 1
+    assert "S1_L001_I1_001.fastq" in caplog.text
+
+
+def test_directory_accepts_common_r1_r2_delimiters_and_suffixes(tmp_path: Path) -> None:
+    recs = [("r1", "ACGT", "IIII")]
+    pairs = [
+        ("A_R1.trimmed.fastq.gz", "A_R2.trimmed.fastq.gz"),
+        ("B.r1.fastq.gz", "B.r2.fastq.gz"),
+        ("C-r1-clean.fq.gz", "C-r2-clean.fq.gz"),
+        ("D_R1_001.fastq.gz", "D_R2_001.fastq.gz"),
+        ("E.R1.paired.fq", "E.R2.paired.fq"),
+        ("F_1.fq.gz", "F_2.fq.gz"),
+        ("G_1_001.fastq.gz", "G_2_001.fastq.gz"),
+    ]
+    for r1_name, r2_name in pairs:
+        write_fastq(tmp_path / r1_name, recs, compress=r1_name.endswith(".gz"))
+        write_fastq(tmp_path / r2_name, recs, compress=r2_name.endswith(".gz"))
+
+    source = DirectorySampleSource(tmp_path)
+    assert source.sample_count == 7
+    assert source.sample_names == ("A", "B", "C", "D", "E", "F", "G")
+
+
+def test_directory_rejects_mismatched_suffix_after_tag_and_bare_suffixes(tmp_path: Path) -> None:
+    recs = [("r1", "ACGT", "IIII")]
+    write_fastq(tmp_path / "S1_R1.trimmed.fastq.gz", recs)
+    write_fastq(tmp_path / "S1_R2.fastq.gz", recs)
+    with pytest.raises(ValueError) as exc_info:
+        DirectorySampleSource(tmp_path)
+    assert "S1_R1.trimmed.fastq.gz" in str(exc_info.value)
+    assert "S1_R2.fastq.gz" in str(exc_info.value)
+
+    bare_dir = tmp_path / "bare"
+    bare_dir.mkdir()
+    write_fastq(bare_dir / "S2_1.trimmed.fastq.gz", recs)
+    write_fastq(bare_dir / "S2_2.trimmed.fastq.gz", recs)
+    with pytest.raises(ValueError) as bare_exc:
+        DirectorySampleSource(bare_dir)
+    assert "S2_1.trimmed.fastq.gz" in str(bare_exc.value)
+    assert "S2_2.trimmed.fastq.gz" in str(bare_exc.value)
+
+
+def test_directory_rejects_duplicate_pairs_for_same_sample(tmp_path: Path) -> None:
+    recs = [("r1", "ACGT", "IIII")]
+    write_fastq(tmp_path / "S1_R1.fastq.gz", recs)
+    write_fastq(tmp_path / "S1_R2.fastq.gz", recs)
+    write_fastq(tmp_path / "S1_R1.trimmed.fastq.gz", recs)
+    write_fastq(tmp_path / "S1_R2.trimmed.fastq.gz", recs)
+
+    with pytest.raises(ValueError) as exc_info:
+        DirectorySampleSource(tmp_path)
+
+    message = str(exc_info.value)
+    assert "S1" in message
+    assert "S1_R1.fastq.gz" in message
+    assert "S1_R2.fastq.gz" in message
+    assert "S1_R1.trimmed.fastq.gz" in message
+    assert "S1_R2.trimmed.fastq.gz" in message

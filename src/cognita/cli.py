@@ -128,7 +128,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-reads",
         type=int,
         default=None,
-        help="Optional cap on total read pairs profiled (default: stream all read pairs).",
+        help=(
+            "Optional cap on total read pairs profiled, split evenly across samples "
+            "(default: stream all read pairs)."
+        ),
     )
     parser.add_argument(
         "--trunc-q",
@@ -318,20 +321,18 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         report: AnalysisReport = run_analysis(args)
-    except (FileNotFoundError, NotADirectoryError, ValueError) as exc:
-        logger.error("%s", exc)
+        output_text: str = (
+            f"{report.best.qiime2_flags(trunc_q=report.trunc_q)}\n"
+            if args.qiime2_flags
+            else f"{json.dumps(report.to_dict(), indent=2)}\n"
+        )
+        if args.output is not None:
+            _write_text_atomic(args.output, output_text)
+        else:
+            sys.stdout.write(output_text)
+    except (OSError, ValueError) as exc:
+        logger.error("%s", " ".join(str(exc).splitlines()).strip())
         return 1
-
-    output_text: str = (
-        f"{report.best.qiime2_flags(trunc_q=report.trunc_q)}\n"
-        if args.qiime2_flags
-        else f"{json.dumps(report.to_dict(), indent=2)}\n"
-    )
-
-    if args.output is not None:
-        _write_text_atomic(args.output, output_text)
-    else:
-        sys.stdout.write(output_text)
 
     return 0
 

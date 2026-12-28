@@ -26,7 +26,7 @@ Paired-end FASTQ(.gz) or QIIME 2 demux .qza
 Requires Python 3.13+ and [uv](https://docs.astral.sh/uv/) on Linux.
 
 ```bash
-git clone <repo-url>
+git clone https://github.com/choppedpineapple/cognita.git
 cd cognita
 uv sync
 ```
@@ -87,6 +87,23 @@ Restrict the `maxEE` search space (for example, DADA2's default `maxEE=2`):
 ```bash
 uv run cognita -i demux-paired-end.qza --max-ee 2
 ```
+
+## Input naming rules
+
+When given a directory of FASTQ files or a `.qza` archive without a `MANIFEST`, `cognita` pairs files by filename:
+
+- Supported extensions: `.fastq`, `.fq`, `.fastq.gz`, `.fq.gz` (case-insensitive).
+- Paired tags: `R1`/`R2` or `r1`/`r2` delimited by `.`, `_`, or `-`, with optional delimited suffixes after the tag (for example `Sample_S1_L001_R1_001.fastq.gz`, `Sample_R1.trimmed.fastq.gz`, `Sample.r1.fq.gz`). Any text after the tag must match between mates.
+- Bare `1`/`2` tags delimited by `.`, `_`, or `-` (with an optional numeric suffix such as `_001`) are also supported (for example `Sample_1.fq.gz` / `Sample_2.fq.gz`).
+- Illumina index files (`I1`/`I2`) are skipped with a warning.
+- No silent skipping: if any other FASTQ file cannot be paired, or if a single sample name yields multiple pairs (such as both raw and trimmed files in the same folder), `cognita` exits non-zero and lists every offending file.
+
+## Even sampling
+
+To keep results independent of sample filename order while streaming with bounded memory:
+
+- **Amplicon length estimation (`--amplicon-sample-pairs`)**: samples `max(1, amplicon_sample_pairs // n_samples)` read pairs from every sample, stopping each file at its quota.
+- **Quality profiling cap (`--max-reads`)**: when set, splits the cap the same way (`max_reads // n_samples` read pairs per sample) and stops reading each file at its quota. Fails with an error if `--max-reads` is smaller than the number of samples.
 
 ## Output format
 

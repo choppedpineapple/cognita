@@ -1,4 +1,3 @@
-import math
 from typing import Final
 
 import numpy as np
@@ -122,17 +121,17 @@ class AmpliconEstimator:
         lengths: list[int] = []
         sampled: int = 0
 
-        # Sample evenly across all samples so a blank or negative-control file
-        # sorted first alphabetically cannot dominate the length estimate.
-        per_sample_cap: int = max(1, math.ceil(self._max_pairs / max(1, source.sample_count)))
+        # Sample evenly across every sample so filename order cannot affect the estimate.
+        per_sample_cap: int = max(1, self._max_pairs // max(1, source.sample_count))
         batch_size: int = min(per_sample_cap, 2048)
 
-        for sample_stream in source.iter_sample_streams(batch_size=batch_size):
-            sample_taken: int = 0
+        for sample_stream in source.iter_sample_streams(
+            batch_size=batch_size,
+            max_pairs_per_sample=per_sample_cap,
+        ):
             for batch in sample_stream:
                 for r1_seq, r2_seq in zip(batch.r1_seqs, batch.r2_seqs, strict=True):
                     sampled += 1
-                    sample_taken += 1
                     merged_len: int | None = find_overlap_amplicon_length(
                         r1_seq=r1_seq,
                         r2_seq=r2_seq,
@@ -141,12 +140,6 @@ class AmpliconEstimator:
                     )
                     if merged_len is not None:
                         lengths.append(merged_len)
-                    if sample_taken >= per_sample_cap or sampled >= self._max_pairs:
-                        break
-                if sample_taken >= per_sample_cap or sampled >= self._max_pairs:
-                    break
-            if sampled >= self._max_pairs:
-                break
 
         if sampled == 0:
             raise ValueError("Input contains zero read pairs")

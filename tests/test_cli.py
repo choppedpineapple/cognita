@@ -1,5 +1,9 @@
+import gzip
 import json
 import random
+import subprocess
+import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -84,3 +88,153 @@ def test_cli_emits_warning_on_low_retention(
 
 def test_cli_returns_nonzero_on_missing_input() -> None:
     assert main(["-i", "/nonexistent/path/to/reads"]) == 1
+
+
+def test_cli_swapping_sample_names_preserves_amplicon_and_best_result(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    rng = random.Random(2027)
+    q_good = chr(33 + 38)
+    q_bad = chr(33 + 5)
+
+    # Sample 1: 250 bp amplicon, R1 good to 170, R2 good to 140.
+    s1_r1: list[tuple[str, str, str]] = []
+    s1_r2: list[tuple[str, str, str]] = []
+    # Sample 2: 280 bp amplicon, R1 good to 150, R2 good to 180.
+    s2_r1: list[tuple[str, str, str]] = []
+    s2_r2: list[tuple[str, str, str]] = []
+
+    for i in range(80):
+        amp1 = "".join(rng.choices("ACGT", k=250))
+        s1_r1.append((f"s1_{i}", amp1[:200], q_good * 170 + q_bad * 30))
+        s1_r2.append((f"s1_{i}", revcomp(amp1[-200:]), q_good * 140 + q_bad * 60))
+
+        amp2 = "".join(rng.choices("ACGT", k=280))
+        s2_r1.append((f"s2_{i}", amp2[:200], q_good * 150 + q_bad * 50))
+        s2_r2.append((f"s2_{i}", revcomp(amp2[-200:]), q_good * 180 + q_bad * 20))
+
+    dir_ab = tmp_path / "order_ab"
+    dir_ba = tmp_path / "order_ba"
+    dir_ab.mkdir()
+    dir_ba.mkdir()
+
+    write_fastq(dir_ab / "A_R1.fastq.gz", s1_r1)
+    write_fastq(dir_ab / "A_R2.fastq.gz", s1_r2)
+    write_fastq(dir_ab / "B_R1.fastq.gz", s2_r1)
+    write_fastq(dir_ab / "B_R2.fastq.gz", s2_r2)
+
+    write_fastq(dir_ba / "A_R1.fastq.gz", s2_r1)
+    write_fastq(dir_ba / "A_R2.fastq.gz", s2_r2)
+    write_fastq(dir_ba / "B_R1.fastq.gz", s1_r1)
+    write_fastq(dir_ba / "B_R2.fastq.gz", s1_r2)
+
+    assert main(["-i", str(dir_ab), "--amplicon-sample-pairs", "41", "--max-reads", "41"]) == 0
+    out_ab = json.loads(capsys.readouterr().out)
+
+    assert main(["-i", str(dir_ba), "--amplicon-sample-pairs", "41", "--max-reads", "41"]) == 0
+    out_ba = json.loads(capsys.readouterr().out)
+
+    assert out_ab["amplicon"]["length"] == out_ba["amplicon"]["length"]
+    assert out_ab["best"] == out_ba["best"]
+
+
+def _run_cli_subprocess(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "cognita.cli", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _assert_single_clean_error(
+    result: subprocess.CompletedProcess[str],
+    expected_names: tuple[str, ...],
+) -> None:
+    assert result.returncode == 1
+    assert "Traceback" not in result.stderr
+    lines = [line for line in result.stderr.splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert lines[0].startswith("ERROR: ")
+    for name in expected_names:
+        assert name in lines[0]
+
+
+def test_cli_clean_errors_for_corrupt_and_malformed_inputs(tmp_path: Path) -> None:
+    good_fastq = b"@r1\n" + b"ACGT" * 50 + b"\n+\n" + b"I" * 200 + b"\n"
+    good_gz = gzip.compress(good_fastq)
+
+    # 1. Truncated gzip
+    trunc_r1 = tmp_path / "trunc_R1.fastq.gz"
+    trunc_r2 = tmp_path / "trunc_R2.fastq.gz"
+    trunc_r1.write_bytes(good_gz[:-5])
+    trunc_r2.write_bytes(good_gz)
+    _assert_single_clean_error(
+        _run_cli_subprocess(["-1", str(trunc_r1), "-2", str(trunc_r2), "-a", "250"]),
+        (trunc_r1.name, trunc_r2.name),
+    )
+
+    # 2. Corrupt gzip
+    corrupt_r1 = tmp_path / "corrupt_R1.fastq.gz"
+    corrupt_r2 = tmp_path / "corrupt_R2.fastq.gz"
+    corrupt_r1.write_bytes(b"\x1f\x8b\x08\x00corrupt deflate payload")
+    corrupt_r2.write_bytes(good_gz)
+    _assert_single_clean_error(
+        _run_cli_subprocess(["-1", str(corrupt_r1), "-2", str(corrupt_r2), "-a", "250"]),
+        (corrupt_r1.name, corrupt_r2.name),
+    )
+
+    # 3. Malformed FASTQ
+    mal_r1 = tmp_path / "malformed_R1.fastq"
+    mal_r2 = tmp_path / "malformed_R2.fastq"
+    mal_r1.write_bytes(b"NOT_AT_HEADER\nACGT\n+\nIIII\n")
+    mal_r2.write_bytes(good_fastq)
+    _assert_single_clean_error(
+        _run_cli_subprocess(["-1", str(mal_r1), "-2", str(mal_r2), "-a", "250"]),
+        (mal_r1.name, mal_r2.name),
+    )
+
+    # 4. Unequal R1/R2 counts
+    uneq_r1 = tmp_path / "unequal_R1.fastq"
+    uneq_r2 = tmp_path / "unequal_R2.fastq"
+    uneq_r1.write_bytes(good_fastq * 2)
+    uneq_r2.write_bytes(good_fastq)
+    _assert_single_clean_error(
+        _run_cli_subprocess(["-1", str(uneq_r1), "-2", str(uneq_r2), "-a", "250"]),
+        (uneq_r1.name, uneq_r2.name),
+    )
+
+    # 5a. Damaged .qza (truncated zip)
+    bad_qza = tmp_path / "damaged.qza"
+    bad_qza.write_bytes(b"PK\x03\x04truncated zip bytes")
+    _assert_single_clean_error(
+        _run_cli_subprocess(["-i", str(bad_qza), "-a", "250"]),
+        (bad_qza.name,),
+    )
+
+    # 5b. Damaged .qza (valid zip, corrupt member CRC)
+    crc_qza = tmp_path / "bad_crc.qza"
+    with zipfile.ZipFile(crc_qza, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("u/data/s_R1.fastq.gz", good_gz)
+        zf.writestr("u/data/s_R2.fastq.gz", good_gz)
+    raw = bytearray(crc_qza.read_bytes())
+    pos = raw.find(good_gz)
+    raw[pos + len(good_gz) - 1] ^= 0xFF
+    crc_qza.write_bytes(bytes(raw))
+    _assert_single_clean_error(
+        _run_cli_subprocess(["-i", str(crc_qza), "-a", "250"]),
+        (crc_qza.name,),
+    )
+
+    # 5c. Damaged .qza (MANIFEST points to missing member)
+    missing_qza = tmp_path / "missing_member.qza"
+    with zipfile.ZipFile(missing_qza, "w") as zf:
+        zf.writestr(
+            "u/data/MANIFEST",
+            "sample-id,filename,direction\ns1,s1_R1.fastq.gz,forward\ns1,s1_R2.fastq.gz,reverse\n",
+        )
+    _assert_single_clean_error(
+        _run_cli_subprocess(["-i", str(missing_qza), "-a", "250"]),
+        (missing_qza.name,),
+    )
