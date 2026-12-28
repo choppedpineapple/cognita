@@ -180,7 +180,7 @@ Notable losses and caveats:
 
 - **Simulated data only**: these results measure synthetic communities with real MiSeq quality profiles and do not establish an overall winner.
 - **V4 false ASV (`cognita`)**: on 1 of 3 seeds (`202`), `cognita` produced 1 false ASV (count = 1, edit distance 10 to nearest truth; recorded in [benchmarks/false_asvs.csv](benchmarks/false_asvs.csv)), while `FIGARO` produced 0 false ASVs across all 3 seeds.
-- **V3-V4 read retention (`cognita`)**: `cognita` retained fewer reads than `FIGARO` (59.68% vs 75.32% final) because `cognita`'s default `--max-ee` grid caps at `1..5` (picking `4/4`), whereas `FIGARO` selected looser thresholds (`6/6` or `6/5`). Both recovered 25/25 true ASVs and 0 false ASVs; fixed preset (`280/220`, `maxEE=2/5`) dropped to 22.00% final reads and missed 1 true ASV on seed `101`, and no truncation failed on all 3 V3-V4 seeds.
+- **V3-V4 read retention (`cognita`)**: `cognita` retained fewer reads than `FIGARO` (59.68% vs 75.32% final). `FIGARO` selected looser thresholds (`6/6` or `6/5`), while `cognita` chose `4/4`: its score penalises higher `maxEE`, and its default search stops at 5. Both recovered 25/25 true ASVs and 0 false ASVs; fixed preset (`280/220`, `maxEE=2/5`) dropped to 22.00% final reads and missed 1 true ASV on seed `101`, and no truncation failed on all 3 V3-V4 seeds.
 
 Reproducing the benchmark requires `uv` and `micromamba` on `PATH` (to build `benchmarks/.env` from `benchmarks/environment.yml`):
 
