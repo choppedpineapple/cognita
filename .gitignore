@@ -13,6 +13,8 @@ wheels/
 
 # Local test datasets and outputs
 data/
+benchmarks/.env/
+benchmarks/work/
 *.fastq
 *.fastq.gz
 *.fq

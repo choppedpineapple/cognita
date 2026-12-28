@@ -1,0 +1,12 @@
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - r-base=4.5.2
+  - bioconductor-dada2=1.38.0
+  - r-jsonlite=2.0.0
+  - python=3.9
+  - numpy<2
+  - scipy
+  - matplotlib-base
+  - figaro=1.1.2
